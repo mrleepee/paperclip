@@ -45,8 +45,36 @@ export type MigrationState =
       reason: "no-migration-journal-empty-db" | "no-migration-journal-non-empty-db" | "pending-migrations";
     };
 
+/**
+ * Resilience options for the long-lived application connection pool.
+ *
+ * Defaults from `postgres@3.4.5` are tuned for serverless: `max=10`,
+ * `idle_timeout=0` (never close), `connect_timeout=30s`. Long-lived Paperclip
+ * processes against an embedded postgres saw connections become zombies when
+ * the embedded server cycled (backup, OS pause, manual restart) — requests
+ * accepted *during* the shutdown window hung indefinitely with the error
+ * `the database system is shutting down`, blocking the entire API thread pool.
+ *
+ * - `idle_timeout: 60` — close idle connections after 60s so the pool warms
+ *   fresh sockets when pg recycles, instead of caching dead ones.
+ * - `max_lifetime: 60 * 30` — recycle every connection at 30 min regardless,
+ *   bounding the maximum staleness of a pooled socket.
+ * - `connect_timeout: 10` — fail fast on connect; the alternative is a 30s
+ *   wait that ties up an HTTP handler.
+ * - `onnotice: noop` — keep noisy NOTICE output out of stdout.
+ *
+ * If you change these, run `pnpm --filter @paperclipai/server vitest run` and
+ * a `pnpm db:integration` smoke against an embedded-pg restart.
+ */
+const APP_POOL_OPTIONS = {
+  idle_timeout: 60,
+  max_lifetime: 60 * 30,
+  connect_timeout: 10,
+  onnotice: () => {},
+} as const;
+
 export function createDb(url: string) {
-  const sql = postgres(url);
+  const sql = postgres(url, APP_POOL_OPTIONS);
   return drizzlePg(sql, { schema });
 }
 
